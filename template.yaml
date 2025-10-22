@@ -1,0 +1,283 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: File Upload & Metadata Extraction Service - 100% Serverless with TypeScript
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    Description: Environment name (dev, staging, prod)
+
+  S3BucketName:
+    Type: String
+    Default: file-metadata-bucket
+    Description: Name of the S3 bucket for file storage
+
+  DynamoDBTableName:
+    Type: String
+    Default: FileMetadata
+    Description: Name of the DynamoDB table for metadata storage
+
+Globals:
+  Function:
+    Timeout: 30
+    Runtime: nodejs18.x
+    MemorySize: 512
+  Api:
+    Cors:
+      AllowMethods: "'GET,POST,OPTIONS'"
+      AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+      AllowOrigin: "'*'"
+    BinaryMediaTypes:
+      - 'multipart/form-data'
+      - '*~1*'
+
+Resources:
+  # API Gateway
+  FileMetadataApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: !Ref Environment
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+      TracingEnabled: true
+
+  # S3 Bucket for file storage
+  FileStorageBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub '${S3BucketName}-${Environment}-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldVersions
+            Status: Enabled
+            NoncurrentVersionExpirationInDays: 30
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: file-metadata-service
+
+  # DynamoDB Table for metadata storage
+  MetadataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${DynamoDBTableName}-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: fileId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: fileId
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Service
+          Value: file-metadata-service
+
+  # Lambda Function: Upload Handler
+  UploadHandlerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: 'es2020'
+        Sourcemap: true
+        EntryPoints:
+          - index.ts
+        External:
+          - 'aws-sdk'
+        Format: cjs
+        Platform: node
+    Properties:
+      FunctionName: !Sub 'upload-handler-${Environment}'
+      CodeUri: lambda/uploadHandler/
+      Handler: index.handler
+      Description: Handles file upload requests from API Gateway (TypeScript)
+      MemorySize: 1024
+      Timeout: 60
+      Environment:
+        Variables:
+          S3_BUCKET_NAME: !Ref FileStorageBucket
+          DYNAMODB_TABLE_NAME: !Ref MetadataTable
+      Policies:
+        - S3CrudPolicy:
+            BucketName: !Sub '${S3BucketName}-${Environment}-${AWS::AccountId}'
+        - DynamoDBCrudPolicy:
+            TableName: !Sub '${DynamoDBTableName}-${Environment}'
+      Events:
+        UploadApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FileMetadataApi
+            Path: /upload
+            Method: POST
+      Tags:
+        Environment: !Ref Environment
+        Function: upload-handler
+
+  # Lambda Function: Metadata Retrieval Handler
+  MetadataHandlerFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: 'es2020'
+        Sourcemap: true
+        EntryPoints:
+          - index.ts
+        External:
+          - 'aws-sdk'
+        Format: cjs
+        Platform: node
+    Properties:
+      FunctionName: !Sub 'metadata-handler-${Environment}'
+      CodeUri: lambda/metadataHandler/
+      Handler: index.handler
+      Description: Retrieves file metadata from DynamoDB (TypeScript)
+      Environment:
+        Variables:
+          DYNAMODB_TABLE_NAME: !Ref MetadataTable
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Sub '${DynamoDBTableName}-${Environment}'
+      Events:
+        GetMetadataApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref FileMetadataApi
+            Path: /metadata/{fileId}
+            Method: GET
+      Tags:
+        Environment: !Ref Environment
+        Function: metadata-handler
+
+  # Lambda Function: Metadata Extractor (triggered by S3)
+  MetadataExtractorFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: false
+        Target: 'es2020'
+        Sourcemap: true
+        EntryPoints:
+          - index.ts
+        External:
+          - 'aws-sdk'
+        Format: cjs
+        Platform: node
+    Properties:
+      FunctionName: !Sub 'metadata-extractor-${Environment}'
+      CodeUri: lambda/metadataExtractor/
+      Handler: index.handler
+      Description: Extracts metadata from uploaded files (TypeScript)
+      Environment:
+        Variables:
+          DYNAMODB_TABLE_NAME: !Ref MetadataTable
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Sub '${S3BucketName}-${Environment}-${AWS::AccountId}'
+        - DynamoDBCrudPolicy:
+            TableName: !Sub '${DynamoDBTableName}-${Environment}'
+      Events:
+        S3Event:
+          Type: S3
+          Properties:
+            Bucket: !Ref FileStorageBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+      Tags:
+        Environment: !Ref Environment
+        Function: metadata-extractor
+
+Outputs:
+  ApiGatewayUrl:
+    Description: Base URL of the API Gateway endpoint
+    Value: !Sub 'https://${FileMetadataApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiUrl'
+
+  UploadEndpoint:
+    Description: POST endpoint for file uploads
+    Value: !Sub 'https://${FileMetadataApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/upload'
+    Export:
+      Name: !Sub '${AWS::StackName}-UploadEndpoint'
+
+  MetadataEndpoint:
+    Description: GET endpoint for metadata retrieval (replace {fileId} with actual ID)
+    Value: !Sub 'https://${FileMetadataApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/metadata/{fileId}'
+    Export:
+      Name: !Sub '${AWS::StackName}-MetadataEndpoint'
+
+  S3BucketName:
+    Description: Name of the S3 bucket for file storage
+    Value: !Ref FileStorageBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-S3Bucket'
+
+  DynamoDBTableName:
+    Description: Name of the DynamoDB table for metadata
+    Value: !Ref MetadataTable
+    Export:
+      Name: !Sub '${AWS::StackName}-DynamoDBTable'
+
+  UploadHandlerFunctionArn:
+    Description: ARN of the upload handler Lambda function
+    Value: !GetAtt UploadHandlerFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-UploadHandlerArn'
+
+  MetadataHandlerFunctionArn:
+    Description: ARN of the metadata handler Lambda function
+    Value: !GetAtt MetadataHandlerFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-MetadataHandlerArn'
+
+  MetadataExtractorFunctionArn:
+    Description: ARN of the metadata extractor Lambda function
+    Value: !GetAtt MetadataExtractorFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-MetadataExtractorArn'
+
+  Region:
+    Description: AWS Region
+    Value: !Ref AWS::Region
+
+  CurlUploadExample:
+    Description: Example curl command to upload a file
+    Value: !Sub |
+      curl -X POST https://${FileMetadataApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/upload \
+        -F "file=@your-file.pdf" \
+        -F "author=Your Name" \
+        -F "expirationDate=2025-12-31T23:59:59Z"
+
+  CurlMetadataExample:
+    Description: Example curl command to get metadata
+    Value: !Sub 'curl https://${FileMetadataApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}/metadata/YOUR_FILE_ID'

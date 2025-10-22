@@ -1,0 +1,14 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "test"
+resolve_s3 = true
+s3_prefix = "test"
+confirm_changeset = false
+capabilities = "CAPABILITY_IAM"
+disable_rollback = true
+parameter_overrides = "Environment=\"dev\" S3BucketName=\"file-metadata-bucket\" DynamoDBTableName=\"FileMetadata\""
+image_repositories = []
+
+[default.global.parameters]
+region = "us-east-1"

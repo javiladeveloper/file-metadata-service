@@ -1,0 +1,47 @@
+{
+  "name": "file-metadata-service",
+  "version": "2.0.0",
+  "description": "File upload and metadata extraction service - 100% Serverless with TypeScript",
+  "scripts": {
+    "build": "npm run clean && tsc && npm run copy-dependencies",
+    "clean": "rimraf dist",
+    "copy-dependencies": "node scripts/copy-dependencies.js",
+    "build:upload": "tsc --project lambda/uploadHandler/tsconfig.json",
+    "build:metadata": "tsc --project lambda/metadataHandler/tsconfig.json",
+    "build:extractor": "tsc --project lambda/metadataExtractor/tsconfig.json",
+    "deploy": "npm run build && sam deploy",
+    "deploy:guided": "npm run build && sam deploy --guided",
+    "test": "jest",
+    "lint": "eslint lambda/**/*.ts",
+    "format": "prettier --write lambda/**/*.ts"
+  },
+  "keywords": [
+    "aws",
+    "lambda",
+    "typescript",
+    "serverless",
+    "s3",
+    "dynamodb",
+    "api-gateway"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.130",
+    "@types/node": "^20.10.0",
+    "@types/uuid": "^9.0.7",
+    "@typescript-eslint/eslint-plugin": "^6.13.0",
+    "@typescript-eslint/parser": "^6.13.0",
+    "eslint": "^8.54.0",
+    "prettier": "^3.1.0",
+    "rimraf": "^5.0.5",
+    "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.645.0",
+    "@aws-sdk/client-dynamodb": "^3.645.0",
+    "@aws-sdk/lib-dynamodb": "^3.645.0",
+    "uuid": "^10.0.0",
+    "pdf-parse": "^1.1.1"
+  }
+}
